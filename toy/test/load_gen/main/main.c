@@ -14,6 +14,8 @@
 
 #define TARGET_SSID "lightdance"
 #define FRAME_LEN 1200
+// Used when the router is not found, so two boards can test without one. sniffer uses the same.
+#define FALLBACK_CHANNEL 6
 
 static const char* TAG = "gen";
 static volatile int s_gap_us = -1; // -1 = off; otherwise delay between frames
@@ -106,10 +108,8 @@ void app_main(void) {
     for (int cycle = 0;; cycle++) {
         uint8_t ch = find_channel();
         if (ch == 0) {
-            printf("@NOAP\n");
-            vTaskDelay(pdMS_TO_TICKS(2000));
-            cycle--;
-            continue;
+            printf("@NOAP using channel %d\n", FALLBACK_CHANNEL);
+            ch = FALLBACK_CHANNEL;
         }
         s_channel = ch;
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);

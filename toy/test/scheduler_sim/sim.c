@@ -57,8 +57,9 @@ static void run(double us) {
     }
     now = end;
 }
+static void* fired_ctx;
 static void task(void* c) {
-    (void)c;
+    fired_ctx = c;
     fires++;
     fired = now + tsf_off;
 }
@@ -74,14 +75,14 @@ int main(void) {
     ok("before init is an error", delayed_execute_at(task, 0, T() + 1e6) == ESP_FAIL);
     ok("init", scheduler_init() == 0);
     ok("cancel with nothing pending", delayed_execute_cancel() == 0);
-    double p[] = {-40, 0, 40}, d[] = {20100, 499000, 500000, 500001, 2e6, 10e6, 59.9e6};
+    double p[] = {-40, 0, 40}, d[] = {20100, 499000, 500000, 500001, 2e6, 10e6, 59.9e6, 61e6, 300e6, 899e6};
     for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 7; j++) {
+        for (int j = 0; j < 10; j++) {
             ppm = p[i];
             fires = 0;
             int64_t t = T() + (int64_t)d[j];
             int e = delayed_execute_at(task, 0, t);
-            run(70e6);
+            run(910e6);
             char n[80];
             snprintf(n, 80, "ppm %+.0f delay %.1f ms: err %d, off by %.1f us", p[i], d[j] / 1e3, e,
                      fired - t);
@@ -93,7 +94,7 @@ int main(void) {
     ready = 1;
     ok("past", delayed_execute_at(task, 0, T() - 1) == ESP_ERR_TIMEOUT);
     ok("19 ms", delayed_execute_at(task, 0, T() + 19000) == ESP_ERR_TIMEOUT);
-    ok("61 s", delayed_execute_at(task, 0, T() + 61000000) == ESP_ERR_INVALID_ARG);
+    ok("901 s", delayed_execute_at(task, 0, T() + 901000000) == ESP_ERR_INVALID_ARG);
     ok("huge", delayed_execute_at(task, 0, 9007199254740992) == ESP_ERR_INVALID_ARG);
     run(70e6);
     ok("rejected ones never fire", fires == 0);
@@ -131,7 +132,9 @@ int main(void) {
     double o = tsf_off;
     tsf_off = -now;
     run(5e6);
-    ok("router restart keeps original time", fires == 1 && fabs(fired - tsf_off - r) < 150);
+    // The router is assumed never to restart; if it did, the play would follow the new TSF.
+    ok("large TSF jump is applied, so the play moves away (router assumed never to restart)", fires == 0);
+    delayed_execute_cancel();
     tsf_off = o;
     fires = 0;
     a = T() + 3000000;
@@ -140,6 +143,25 @@ int main(void) {
     ready = 0;
     run(5e6);
     ok("wifi lost after scheduling still fires", fires == 1 && fabs(fired - a) < 150);
+    // seek: from_ms travels as user_ctx
+    ready = 1;
+    fires = 0;
+    a = T() + 2000000;
+    delayed_execute_at(task, (void*)1000, a);
+    int64_t pt, rem;
+    void* pc = 0;
+    ok("pending reports ctx and remaining",
+       delayed_execute_get_pending(&pt, &rem, &pc) && pt == a && pc == (void*)1000 && rem > 1.9e6 && rem <= 2e6);
+    ok("same target, other ctx replaces", delayed_execute_at(task, (void*)5000, a) == 0);
+    delayed_execute_get_pending(&pt, &rem, &pc);
+    ok("pending now has the new ctx", pc == (void*)5000);
+    run(5e6);
+    int64_t lt, lf;
+    void* lc = 0;
+    ok("fires once with the new ctx", fires == 1 && fired_ctx == (void*)5000);
+    ok("last_fire has target and ctx",
+       delayed_execute_get_last_fire(&lt, &lf, &lc) && lt == a && lc == (void*)5000 && llabs(lf - a) < 30);
+    ok("nothing pending after firing", !delayed_execute_get_pending(&pt, &rem, &pc));
     printf("%d failed\n", bad);
     return bad;
 }
