@@ -55,6 +55,8 @@ static esp_err_t send_ok(httpd_req_t* req) {
 // error is for programs to compare, msg is for people to read. Neither is escaped.
 static esp_err_t send_error(httpd_req_t* req, const char* status, const char* error,
                             const char* msg) {
+    ESP_LOGW(TAG, "%s %s: %s %s", req->uri, status, error, msg);
+
     char response[160];
     snprintf(response, sizeof(response), "{\"ok\":false,\"error\":\"%s\",\"msg\":\"%s\"}", error,
              msg);
@@ -97,8 +99,10 @@ static bool prep_light_take(void) {
 }
 
 static void prep_light_off(void) {
-    if (prep_light_take())
+    if (prep_light_take()) {
         app_send_stop();
+        ESP_LOGI(TAG, "delay light off");
+    }
 }
 
 static void prep_timer_callback(void* arg) {
@@ -117,13 +121,15 @@ static void prep_light_on(int64_t target_tsf, int64_t duration_us) {
 
     app_send_test_solid(255, 0, 0);
     esp_timer_start_once(s_prep_timer, duration_us);
+    ESP_LOGI(TAG, "delay light on for %" PRId64 " ms", duration_us / 1000);
 }
 
 // from_ms, the position in the pattern to start from, travels through the scheduler as user_ctx.
 static void delayed_app_send_play(void* user_ctx) {
     uint32_t from_ms = (uint32_t)(uintptr_t)user_ctx;
 
-    // Normally already off; if not, the app must leave its test state before the play.
+    // Normally already off; if not, the app must leave its test state before the play. No log
+    // here, so the play is not delayed.
     if (prep_light_take())
         app_send_stop();
 
@@ -222,7 +228,8 @@ static esp_err_t post_api_stop(httpd_req_t* req) {
     // the delay light off.
     delayed_execute_cancel();
     s_prep_target_tsf = -1;
-    prep_light_take();
+    if (prep_light_take())
+        ESP_LOGI(TAG, "delay light off");
     app_send_stop();
 
     return send_ok(req);
@@ -347,6 +354,7 @@ static esp_err_t get_api_time(httpd_req_t* req) {
 
     char response[32];
     snprintf(response, sizeof(response), "{\"tsf_us\":%" PRId64 "}", tsf);
+    ESP_LOGI(TAG, "time: %s", response);
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, response);
@@ -426,6 +434,7 @@ static esp_err_t get_api_status(httpd_req_t* req) {
              "\"pending\":%s,\"last_fire\":%s,\"job\":%s,\"reset_reason\":\"%s\",\"fw\":\"%s\"}",
              rssi, MAC2STR(mac), pending, last_fire, job, reset_reason_name(esp_reset_reason()),
              esp_app_get_description()->version);
+    ESP_LOGI(TAG, "status: %s", response);
 
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_sendstr(req, response);

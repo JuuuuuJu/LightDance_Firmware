@@ -397,6 +397,25 @@ Request an OTA firmware update.
 - `501 Not Implemented` — `NOT_IMPLEMENTED` if `url` is a non-empty JSON string
 - `400 Bad Request` — `BAD_JSON`, or `MISSING_FIELD` if `url` is missing, not a string, or empty
 
+## Serial log
+
+Every request prints a line on the serial monitor (`idf.py monitor`), so a demo or a bug can be followed without a client:
+
+| When | Log |
+| --- | --- |
+| Any error reply | `W http_handler: <uri> <status>: <error> <msg>` |
+| `GET /api/time` | `I http_handler: time: {"tsf_us":...}` |
+| `GET /api/status` | `I http_handler: status: {...}` (the whole reply) |
+| `POST /api/play` | `I http_handler: play at <tsf> from <ms> ms, prep <ms> ms: <result>` |
+| Play fires | `I scheduler: Fired at TSF <tsf>, <n> us after the target` |
+| Delay light | `I http_handler: delay light on for <ms> ms`, then `delay light off` |
+| `stop`, `cancel`, `pause`, `reset` | `I http_handler: stop` and so on |
+| `POST /api/test` | `I http_handler: test solid: r g b` or `test rainbow` |
+| `POST /api/upload` | `I http_handler: upload <url>: <result>`, then `I upload: <url> done` or `W upload: <url> failed: <error> (<msg>)` |
+| `POST /api/update` | `I http_handler: update: <url>` |
+
+The `Fired` line is printed after the play is handed to the application, so logging never delays it. A client polling `time` or `status` often fills the log; that is the price of seeing every request.
+
 ## Current implementation notes
 
 - JSON requests are buffered in a `char buf[256]`. A JSON request body must be **1–255 bytes**; empty or larger bodies are rejected with `400 Bad Request` for the endpoints that call `recv_json()`.
