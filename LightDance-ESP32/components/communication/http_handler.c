@@ -6,7 +6,10 @@
 #include "esp_log.h"
 #include "esp_mac.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
+
+#include "freertos/FreeRTOS.h"
 
 #include "app.h"
 #include "http_server.h"
@@ -70,9 +73,59 @@ static esp_err_t send_not_implemented(httpd_req_t* req) {
     return send_error(req, HTTP_501, "NOT_IMPLEMENTED", "not supported by this firmware yet");
 }
 
+// Delay light, like legacy's preparation light: solid red from when a play is accepted, for
+// prep_ms. It always goes off PREP_MARGIN_US before the play, so the app has left its test state
+// when the play arrives.
+#define PREP_MARGIN_US (100 * 1000LL)
+
+static esp_timer_handle_t s_prep_timer = NULL;
+static portMUX_TYPE s_prep_lock = portMUX_INITIALIZER_UNLOCKED;
+static bool s_prep_on = false;
+// The play the light was shown for, so resending the same play does not light it again.
+static int64_t s_prep_target_tsf = -1;
+
+// Stops the light's timer and returns whether the light was on. The caller turns it off.
+static bool prep_light_take(void) {
+    esp_timer_stop(s_prep_timer);
+
+    taskENTER_CRITICAL(&s_prep_lock);
+    bool was_on = s_prep_on;
+    s_prep_on = false;
+    taskEXIT_CRITICAL(&s_prep_lock);
+
+    return was_on;
+}
+
+static void prep_light_off(void) {
+    if (prep_light_take())
+        app_send_stop();
+}
+
+static void prep_timer_callback(void* arg) {
+    prep_light_off();
+}
+
+static void prep_light_on(int64_t target_tsf, int64_t duration_us) {
+    if (target_tsf == s_prep_target_tsf)
+        return;
+    s_prep_target_tsf = target_tsf;
+
+    esp_timer_stop(s_prep_timer);
+    taskENTER_CRITICAL(&s_prep_lock);
+    s_prep_on = true;
+    taskEXIT_CRITICAL(&s_prep_lock);
+
+    app_send_test_solid(255, 0, 0);
+    esp_timer_start_once(s_prep_timer, duration_us);
+}
+
 // from_ms, the position in the pattern to start from, travels through the scheduler as user_ctx.
 static void delayed_app_send_play(void* user_ctx) {
     uint32_t from_ms = (uint32_t)(uintptr_t)user_ctx;
+
+    // Normally already off; if not, the app must leave its test state before the play.
+    if (prep_light_take())
+        app_send_stop();
 
     // TODO: app_send_play_from(from_ms) once the app can start in the middle of a pattern. Until
     // then post_api_play only schedules from_ms 0.
@@ -93,6 +146,11 @@ static esp_err_t post_api_play(httpd_req_t* req) {
     const cJSON* from = cJSON_GetObjectItemCaseSensitive(json, "from_ms");
     bool from_ok = from == NULL || cJSON_IsNumber(from);
     double from_value = cJSON_IsNumber(from) ? from->valuedouble : 0;
+
+    // Optional: how long to show the delay light, from now.
+    const cJSON* prep = cJSON_GetObjectItemCaseSensitive(json, "prep_ms");
+    bool prep_ok = prep == NULL || cJSON_IsNumber(prep);
+    double prep_value = cJSON_IsNumber(prep) ? prep->valuedouble : 0;
     cJSON_Delete(json);
 
     if (!is_number)
@@ -104,7 +162,11 @@ static esp_err_t post_api_play(httpd_req_t* req) {
     if (!from_ok || from_value < 0 || from_value > UINT32_MAX)
         return send_error(req, HTTPD_400, "BAD_VALUE", "from_ms must be a number from 0 to 2^32-1");
 
+    if (!prep_ok || prep_value < 0 || prep_value > UINT32_MAX)
+        return send_error(req, HTTPD_400, "BAD_VALUE", "prep_ms must be a number from 0 to 2^32-1");
+
     uint32_t from_ms = (uint32_t)from_value;
+    uint32_t prep_ms = (uint32_t)prep_value;
     if (from_ms != 0)
         return send_error(req, HTTP_501, "NOT_IMPLEMENTED", "the app cannot start mid-pattern yet");
 
@@ -112,8 +174,26 @@ static esp_err_t post_api_play(httpd_req_t* req) {
     esp_err_t err =
         delayed_execute_at(delayed_app_send_play, (void*)(uintptr_t)from_ms, play_at_tsf);
 
-    ESP_LOGI(TAG, "play at %" PRId64 " from %" PRIu32 " ms: %s", play_at_tsf, from_ms,
-             esp_err_to_name(err));
+    ESP_LOGI(TAG, "play at %" PRId64 " from %" PRIu32 " ms, prep %" PRIu32 " ms: %s", play_at_tsf,
+             from_ms, prep_ms, esp_err_to_name(err));
+
+    if (err == ESP_OK) {
+        int64_t pending_tsf, remaining_us;
+        void* pending_ctx;
+        int64_t light_us = 0;
+        if (delayed_execute_get_pending(&pending_tsf, &remaining_us, &pending_ctx)) {
+            light_us = remaining_us - PREP_MARGIN_US;
+            if ((int64_t)prep_ms * 1000 < light_us)
+                light_us = (int64_t)prep_ms * 1000;
+        }
+
+        if (light_us > 0) {
+            prep_light_on(play_at_tsf, light_us);
+        } else {
+            s_prep_target_tsf = -1;
+            prep_light_off();
+        }
+    }
 
     switch (err) {
         case ESP_OK:
@@ -138,9 +218,24 @@ static esp_err_t post_api_pause(httpd_req_t* req) {
 static esp_err_t post_api_stop(httpd_req_t* req) {
     ESP_LOGI(TAG, "stop");
 
-    // Cancel first, otherwise a scheduled play could start after this stop.
+    // Cancel first, otherwise a scheduled play could start after this stop. The stop also turns
+    // the delay light off.
     delayed_execute_cancel();
+    s_prep_target_tsf = -1;
+    prep_light_take();
     app_send_stop();
+
+    return send_ok(req);
+}
+
+// Like legacy LPS_CMD_CANCEL: drops the scheduled play and its delay light, but leaves whatever is
+// playing now alone.
+static esp_err_t post_api_cancel(httpd_req_t* req) {
+    ESP_LOGI(TAG, "cancel");
+
+    delayed_execute_cancel();
+    s_prep_target_tsf = -1;
+    prep_light_off();
 
     return send_ok(req);
 }
@@ -339,9 +434,18 @@ static esp_err_t get_api_status(httpd_req_t* req) {
 esp_err_t http_register_api() {
     ESP_RETURN_ON_ERROR(scheduler_init(), TAG, "Failed to initialize scheduler");
 
+    const esp_timer_create_args_t prep_timer_config = {
+        .callback = prep_timer_callback,
+        .dispatch_method = ESP_TIMER_TASK,
+        .name = "prep_light",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&prep_timer_config, &s_prep_timer), TAG,
+                        "Failed to create delay light timer");
+
     http_server_register_post("/api/play", post_api_play, NULL);
     http_server_register_post("/api/pause", post_api_pause, NULL);
     http_server_register_post("/api/stop", post_api_stop, NULL);
+    http_server_register_post("/api/cancel", post_api_cancel, NULL);
     http_server_register_post("/api/test", post_api_test, NULL);
     http_server_register_post("/api/reset", post_api_reset, NULL);
     http_server_register_post("/api/upload", post_api_upload, NULL);

@@ -23,6 +23,7 @@ Endpoints with JSON request bodies use `Content-Type: application/json`. All res
 | `POST` | `/api/play` | Schedule a playback command at a TSF timestamp | Implemented |
 | `POST` | `/api/pause` | Pause playback | Not implemented (`501`) |
 | `POST` | `/api/stop` | Cancel a scheduled play and stop | Implemented |
+| `POST` | `/api/cancel` | Cancel a scheduled play and its delay light without stopping what is playing | Implemented |
 | `POST` | `/api/test` | Request a solid-color or rainbow LED test | Solid implemented; rainbow returns `501` until the app has it |
 | `POST` | `/api/reset` | Reset the device/application | Not implemented (`501`) |
 | `POST` | `/api/upload` | Download and check a pattern file from a URL | Download and checks implemented; the file is not stored yet |
@@ -149,7 +150,8 @@ Schedule a playback command using an absolute target TSF timestamp.
 ```json
 {
   "play_at": 123556789,
-  "from_ms": 0
+  "from_ms": 0,
+  "prep_ms": 2000
 }
 ```
 
@@ -157,6 +159,7 @@ Schedule a playback command using an absolute target TSF timestamp.
 | --- | --- | --- | --- |
 | `play_at` | JSON number | Yes | Target TSF timestamp in microseconds, in the same time base as `tsf_us` from `GET /api/time`. Must be at least 20 ms in the future; there is no upper limit. |
 | `from_ms` | JSON number | No, default `0` | Position in the pattern to start from, in ms (seek). Use it to resume after a pause: every device starts from the same position at the same `play_at`. Currently only `0` is accepted, because the application cannot start mid-pattern yet; other values return `501`. |
+| `prep_ms` | JSON number | No, default `0` | How long to show the delay light from now, in ms, 0 to 2^32-1. `0` means no delay light. The light always goes off 100 ms before `play_at`, so a longer value is cut short. |
 
 **Example**
 
@@ -169,7 +172,7 @@ curl -X POST http://192.168.1.101/api/play \
 **Responses**
 
 - `200 OK` — `{"ok":true}`: the play is scheduled
-- `400 Bad Request` — `BAD_JSON`, `MISSING_FIELD` (`play_at` is not a number), `BAD_VALUE` (`play_at` negative or above 2^53, or `from_ms` not a number from 0 to 2^32-1), or `TSF_PAST`
+- `400 Bad Request` — `BAD_JSON`, `MISSING_FIELD` (`play_at` is not a number), `BAD_VALUE` (`play_at` negative or above 2^53, or `from_ms` / `prep_ms` not a number from 0 to 2^32-1), or `TSF_PAST`
 - `501 Not Implemented` — `NOT_IMPLEMENTED` if `from_ms` is not 0
 - `500 Internal Server Error` — `SCHEDULE_FAIL`
 - `503 Service Unavailable` — `TSF_NOT_READY`
@@ -183,9 +186,19 @@ curl -X POST http://192.168.1.101/api/play \
 - Sending the **same** `play_at` and `from_ms` again does nothing and returns `200 OK`, so resending after a timeout is safe and will not play twice. The same `play_at` with a different `from_ms` replaces the pending play.
 - Once scheduled, the play fires on time even if Wi-Fi drops before the target.
 - Under heavy Wi-Fi interference a request can take more than 1 s to arrive. Leave enough margin (a few seconds) between sending and `play_at`, check each reply, and resend until every device returns `200 OK`.
-- The current application play command sets all eight LED strips (100 LEDs each) to RGB `(31, 0, 0)`; it does not play uploaded animation data.
+- What the application does on play depends on the app; it does not play uploaded pattern data yet.
 
-For client-side scheduling, retrieve `/api/time` first and calculate a future timestamp in that device's TSF time base. Do not assume timestamps taken from separate devices are interchangeable without verifying their synchronization.
+**Delay light (`prep_ms`)**
+
+Like the preparation light in the legacy firmware, so performers can see that a play is coming:
+
+- When the play is accepted, the firmware calls `app_send_test_solid(255, 0, 0)` (solid red).
+- After `prep_ms`, or 100 ms before `play_at` if that is sooner, it calls `app_send_stop()` to turn the light off. If the light is somehow still on when the play fires, the stop is sent just before the play.
+- Resending the same play does not light it again. A new play with a different `play_at` restarts it; a new play with `prep_ms` 0 turns it off.
+- `cancel` and `stop` turn it off.
+- Known issue in the current application: `app_send_test_solid()` queues a play event instead of a test event, so the red light does not show until the application fixes it.
+
+For client-side scheduling, retrieve `/api/time` first and calculate a future timestamp. All devices on the same router share this TSF time base, so the time can be read from any one of them.
 
 ### `POST /api/pause`
 
@@ -207,7 +220,7 @@ curl -X POST http://192.168.1.101/api/pause
 
 ### `POST /api/stop`
 
-Cancel any scheduled play, then send a stop command to the application via `app_send_stop()`. When processed, it turns off all eight LED strips (100 LEDs each).
+Cancel any scheduled play and its delay light, then send a stop command to the application via `app_send_stop()`.
 
 The scheduled play is cancelled **before** the stop is sent, so a play cannot start after a stop.
 
@@ -222,6 +235,24 @@ curl -X POST http://192.168.1.101/api/stop
 ```json
 {"ok": true}
 ```
+
+### `POST /api/cancel`
+
+Cancel the scheduled play, if any, and turn off its delay light. What is playing now keeps playing. This matches `LPS_CMD_CANCEL` in the legacy firmware. Use `stop` to also stop playback.
+
+**Request**
+
+```bash
+curl -X POST http://192.168.1.101/api/cancel
+```
+
+**Response — `200 OK`**
+
+```json
+{"ok": true}
+```
+
+The response is the same whether or not a play was scheduled; check `pending` in `GET /api/status` to see what is left.
 
 ### `POST /api/test`
 
