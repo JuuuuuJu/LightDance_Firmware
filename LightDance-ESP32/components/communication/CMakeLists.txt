@@ -1,2 +1,5 @@
-idf_component_register(SRCS
-                    INCLUDE_DIRS "include")
+idf_component_register(SRCS "wifi.c" "http_server.c"
+                    INCLUDE_DIRS "include"
+                    REQUIRES esp_http_server
+                    PRIV_REQUIRES app esp_app_format esp_wifi esp_event esp_netif esp_timer
+                                  esp_http_client esp_partition mbedtls)
