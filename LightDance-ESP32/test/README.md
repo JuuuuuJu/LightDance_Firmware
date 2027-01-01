@@ -9,7 +9,7 @@ other devices nearby.
 | Path | What it is |
 | --- | --- |
 | `scheduler_sim/` | PC simulation of `scheduler.c` with fake clocks. No board needed. |
-| `sync_rx/` | Test firmware: the normal toy boot plus `GET /at?<tsf>` and serial markers. Builds against `toy/components`, so it always tests the current code. |
+| `sync_rx/` | Test firmware: the normal boot plus `GET /at?<tsf>` and serial markers. Builds against `LightDance-ESP32/components`, so it always tests the current code. |
 | `load_gen/` | Test firmware that keeps the router's channel busy in timed phases. |
 | `sniffer/` | Test firmware that listens to the channel and prints frames and airtime heard per second. |
 | `sync.py` | Two `sync_rx` boards: how far apart they fire the same play. |
@@ -28,7 +28,7 @@ Runs `scheduler.c` against fake `esp_timer` / TSF clocks in `stubs/`: delays fro
 (seek's `from_ms`) in pending and last fire, and a router restart (assumed never to happen: the
 play follows the new TSF). Prints `PASS`/`FAIL` per case and `N failed` at the end.
 
-From `toy/test/scheduler_sim`:
+From `LightDance-ESP32/test/scheduler_sim`:
 
 ```
 gcc -std=gnu11 -Wall -Wno-format -Istubs -I../../components/communication/include sim.c ../../components/communication/scheduler.c -lm -o sim
@@ -52,7 +52,7 @@ e.g. `ESP_OK`. The normal `/api/*` endpoints still work.
 (`main.c` does not erase NVS).
 
 ```
-cd toy/test/sync_rx
+cd LightDance-ESP32/test/sync_rx
 idf.py build
 idf.py -p COM3 flash
 ```
@@ -72,7 +72,7 @@ Serial markers: `@CYCLE <n> channel <ch>`, `@PHASE <name>`,
 `@HOLD <name>` / `@HOLD cycle`.
 
 ```
-cd toy/test/load_gen
+cd LightDance-ESP32/test/load_gen
 idf.py build
 idf.py -p COM4 flash
 python ../gen_mon.py COM4 12    # first line should show the router's channel
@@ -92,7 +92,7 @@ ACK). `gen` counts frames from `load_gen`. Only frames the radio decoded are cou
 collisions and frames from far away are missing: `occ` is a lower bound.
 
 ```
-cd toy/test/sniffer
+cd LightDance-ESP32/test/sniffer
 idf.py build
 idf.py -p COM3 flash
 ```

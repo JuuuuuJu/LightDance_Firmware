@@ -1,4 +1,4 @@
-// Test firmware for sync and interference measurements. Runs the normal toy boot plus:
+// Test firmware for sync and interference measurements. Runs the normal boot plus:
 //   GET /at?<tsf>  schedule a test task at that TSF through the real scheduler
 // and prints lines on the serial port for the PC scripts to parse:
 //   @F <target_tsf> <local_us> <tsf_us>    the test task fired
