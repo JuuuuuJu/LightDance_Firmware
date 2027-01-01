@@ -11,17 +11,22 @@ other devices nearby.
 | `scheduler_sim/` | PC simulation of `scheduler.c` with fake clocks. No board needed. |
 | `sync_rx/` | Test firmware: the normal toy boot plus `GET /at?<tsf>` and serial markers. Builds against `toy/components`, so it always tests the current code. |
 | `load_gen/` | Test firmware that keeps the router's channel busy in timed phases. |
+| `sniffer/` | Test firmware that listens to the channel and prints frames and airtime heard per second. |
 | `sync.py` | Two `sync_rx` boards: how far apart they fire the same play. |
 | `interference.py` | One `load_gen` + one `sync_rx`: HTTP success, latency and plays fired per load phase. |
 | `gen_mon.py` | Reset `load_gen` and print its markers. |
+| `airtime.py` | One `load_gen` + one `sniffer`: airtime each load phase really uses. Needs no router. |
+
+At most 4 boards are tested at a time (USB ports on one PC).
 
 Python scripts need `pyserial` (`pip install pyserial`).
 
 ## scheduler_sim
 
 Runs `scheduler.c` against fake `esp_timer` / TSF clocks in `stubs/`: delays from 20 ms to
-60 s at -40/0/+40 ppm drift, range errors, replace, resend, cancel, router restart, Wi-Fi
-loss. Prints `PASS`/`FAIL` per case and `N failed` at the end.
+15 min at -40/0/+40 ppm drift, range errors, replace, resend, cancel, Wi-Fi loss, `user_ctx`
+(seek's `from_ms`) in pending and last fire, and a router restart (assumed never to happen: the
+play follows the new TSF). Prints `PASS`/`FAIL` per case and `N failed` at the end.
 
 From `toy/test/scheduler_sim`:
 
@@ -54,18 +59,37 @@ idf.py -p COM3 flash
 
 ## load_gen
 
-Finds the channel of `lightdance`, then repeats: off 6 s, low 15 s, off 6 s, med 15 s,
+Finds the channel of `lightdance` (channel 6 if the router is not found), then repeats: off 6 s, low 15 s, off 6 s, med 15 s,
 off 6 s, high 15 s, off 6 s (one cycle = 69 s). Sends 1200-byte frames at 1 Mbps. It does
 not join the router.
 
 Serial markers: `@CYCLE <n> channel <ch>`, `@PHASE <name>`,
-`@STAT <name> sent <n> nomem <n> err <n> in <s>s`, `@NOAP` (router not found).
+`@STAT <name> sent <n> nomem <n> err <n> in <s>s`, `@NOAP using channel 6` (router not found).
 
 ```
 cd toy/test/load_gen
 idf.py build
 idf.py -p COM4 flash
 python ../gen_mon.py COM4 12    # first line should show the router's channel
+```
+
+## sniffer
+
+Finds the channel the same way as `load_gen`, then listens in promiscuous mode (all frame
+types) and prints once a second:
+
+```
+@S <sec> pkts <n> bytes <n> air_us <n> occ <percent> mgmt <n> data <n> ctrl <n> gen <n> rssi <dBm>
+```
+
+`air_us` adds up each frame's airtime from its PHY rate and length (802.11b/g/n, no SIFS or
+ACK). `gen` counts frames from `load_gen`. Only frames the radio decoded are counted, so
+collisions and frames from far away are missing: `occ` is a lower bound.
+
+```
+cd toy/test/sniffer
+idf.py build
+idf.py -p COM3 flash
 ```
 
 ## Running the measurements
@@ -81,11 +105,16 @@ python interference.py --gen COM4 --rx COM3 --ip 192.168.50.58 --lead 4
 
 `--lead` is how far ahead plays are scheduled (default 1.5 s).
 
+```
+# load_gen on COM4, sniffer on COM3; no router needed
+python airtime.py --gen COM4 --sniff COM3
+```
+
 ## Results so far
 
 | Test | Result |
 | --- | --- |
-| scheduler_sim | all cases pass; fires within 30 µs of target at ±40 ppm |
+| scheduler_sim | all cases pass; fires within 30 µs of target at ±40 ppm, up to 15 min ahead |
 | sync.py, 22 plays | boards within 22 µs median, 51 µs max |
 | interference.py, load off | 98% OK, 35 ms median, 7/7 plays fired |
 | interference.py, load on | 80-100% OK, 0.6-1.5 s median, 14/19 plays fired (lead 1.5 s) |
