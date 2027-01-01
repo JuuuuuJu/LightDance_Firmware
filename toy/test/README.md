@@ -60,7 +60,8 @@ idf.py -p COM3 flash
 ## load_gen
 
 Finds the channel of `lightdance` (channel 6 if the router is not found), then repeats: off 6 s, low 15 s, off 6 s, med 15 s,
-off 6 s, high 15 s, off 6 s (one cycle = 69 s). Sends 1200-byte frames at 1 Mbps. It does
+off 6 s, high 15 s, off 6 s (one cycle = 69 s). Sends 1200-byte frames at 1 Mbps (about 9.8 ms
+of air each): low waits 100 ms and med 30 ms between frames, high sends back to back. It does
 not join the router.
 
 Serial markers: `@CYCLE <n> channel <ch>`, `@PHASE <name>`,
@@ -118,3 +119,4 @@ python airtime.py --gen COM4 --sniff COM3
 | sync.py, 22 plays | boards within 22 µs median, 51 µs max |
 | interference.py, load off | 98% OK, 35 ms median, 7/7 plays fired |
 | interference.py, load on | 80-100% OK, 0.6-1.5 s median, 14/19 plays fired (lead 1.5 s) |
+| airtime.py, ch 6, no router | heard: off 21%, low 30% (+10/s), med 59% (+33/s), high 96% (+71/s); sniffer hears every frame sent |

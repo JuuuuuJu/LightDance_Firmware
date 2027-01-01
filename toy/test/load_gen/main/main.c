@@ -115,9 +115,10 @@ void app_main(void) {
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
         printf("@CYCLE %d channel %d\n", cycle, ch);
         phase("off", -1, 6);
-        phase("low", 4000, 15); // ~sparse
+        // Gaps are whole 10 ms ticks and longer than one frame (~9.8 ms of air).
+        phase("low", 100000, 15); // ~9 frames/s, ~9% airtime
         phase("off", -1, 6);
-        phase("med", 800, 15); // ~moderate
+        phase("med", 30000, 15); // ~25 frames/s, ~25% airtime
         phase("off", -1, 6);
         phase("high", 0, 15); // continuous
         phase("off", -1, 6);
