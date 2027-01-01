@@ -52,7 +52,6 @@ Every error, on every endpoint, returns a non-200 status with:
 | `400` | `TSF_PAST` | `play_at` is in the past or less than 20 ms away |
 | `409` | `BAD_STATE` | Not possible right now, e.g. an upload while a play is scheduled or another upload is running |
 | `500` | `SCHEDULE_FAIL` | The scheduler failed for another reason |
-| `500` | `STATUS_FAIL` | The application could not read its status |
 | `500` | `NO_MEMORY` | The device could not start the work |
 | `501` | `NOT_IMPLEMENTED` | The endpoint or option exists but this firmware does not support it yet |
 | `503` | `TSF_NOT_READY` | No Wi-Fi beacon received yet, so there is no TSF time |
@@ -112,10 +111,6 @@ curl http://192.168.1.101/api/status
 | `fw` | string | Firmware version from the app description (the build's `git describe` unless the project sets a version) |
 
 `state` and `frame_ms` from the design draft are not included yet: they need playback state from the application.
-
-**Error response — `500 Internal Server Error`**
-
-If `app_get_status()` returns an error, the handler returns `STATUS_FAIL`. The current application implementation always returns `ESP_OK` and does not propagate ADC read errors, so a successful response does not guarantee a valid measurement.
 
 ### `GET /api/time`
 

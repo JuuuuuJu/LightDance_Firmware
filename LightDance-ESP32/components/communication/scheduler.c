@@ -75,6 +75,9 @@ static void resync(void) {
 }
 
 static void timer_callback(void* arg) {
+    bool fired = false;
+    int64_t target_tsf = 0, fired_tsf = 0;
+
     xSemaphoreTake(s_mutex, portMAX_DELAY);
 
     if (s_pending) {
@@ -88,10 +91,19 @@ static void timer_callback(void* arg) {
             s_last_fired_tsf = esp_wifi_get_tsf_time(WIFI_IF_STA);
             s_last_user_ctx = s_user_ctx;
             s_task(s_user_ctx);
+            fired = true;
+            target_tsf = s_last_target_tsf;
+            fired_tsf = s_last_fired_tsf;
         }
     }
 
     xSemaphoreGive(s_mutex);
+
+    // After the task and outside the lock, so logging never delays the task.
+    if (fired) {
+        ESP_LOGI(TAG, "Fired at TSF %" PRId64 ", %" PRId64 " us after the target", fired_tsf,
+                 fired_tsf - target_tsf);
+    }
 }
 
 esp_err_t scheduler_init(void) {
