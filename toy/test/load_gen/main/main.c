@@ -1,7 +1,9 @@
 // Channel-load generator for robustness testing of our own light-show boards on our own
 // test Wi-Fi. Sits on the router's channel (no connection) and transmits management frames
 // to occupy airtime, so we can measure how the receiver's HTTP link and TSF playback hold up.
-// Runs timed phases (off / low / med / high) and prints a marker at each change.
+// Runs timed phases (off / low / med / high) and prints a marker at each change. Send o / l / m / h
+// on the serial port to stay in one phase (for long tests such as 1000 requests under load),
+// c to go back to cycling.
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -22,6 +24,26 @@ static volatile int s_gap_us = -1; // -1 = off; otherwise delay between frames
 static volatile uint32_t s_sent = 0, s_nomem = 0, s_err = 0;
 static uint8_t s_frame[FRAME_LEN];
 static uint8_t s_channel = 0;
+static volatile char s_hold = 0; // 0 = cycle through the phases; otherwise the key of one phase
+
+// Gaps are whole 10 ms ticks and longer than one frame (~9.8 ms of air).
+static const struct {
+    char key;
+    const char* name;
+    int gap_us;
+} PHASES[] = {
+    {'o', "off", -1},
+    {'l', "low", 100000}, // ~9 frames/s, ~9% airtime
+    {'m', "med", 30000},  // ~25 frames/s, ~25% airtime
+    {'h', "high", 0},     // back to back, ~70% airtime
+};
+#define PHASE_COUNT (sizeof(PHASES) / sizeof(PHASES[0]))
+
+// One cycle: index into PHASES and seconds.
+static const struct {
+    int phase;
+    int secs;
+} CYCLE[] = {{0, 6}, {1, 15}, {0, 6}, {2, 15}, {0, 6}, {3, 15}, {0, 6}};
 
 static void build_frame(void) {
     memset(s_frame, 0, sizeof(s_frame));
@@ -83,13 +105,46 @@ static uint8_t find_channel(void) {
     return ch;
 }
 
-static void phase(const char* name, int gap_us, int secs) {
+static int find_phase(char key) {
+    for (int i = 0; i < PHASE_COUNT; i++) {
+        if (PHASES[i].key == key)
+            return i;
+    }
+    return -1;
+}
+
+static void cmd_task(void* arg) {
+    while (1) {
+        int c = getchar();
+        if (c == EOF) {
+            clearerr(stdin);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (c == 'c') {
+            s_hold = 0;
+            printf("@HOLD cycle\n");
+        } else if (find_phase(c) >= 0) {
+            s_hold = c;
+            printf("@HOLD %s\n", PHASES[find_phase(c)].name);
+        }
+    }
+}
+
+// Runs one phase for secs, or until a serial command changes what to hold.
+static void phase(int i, int secs) {
+    char hold = s_hold;
     uint32_t s0 = s_sent, n0 = s_nomem, e0 = s_err;
-    s_gap_us = gap_us;
-    printf("@PHASE %s\n", name);
-    vTaskDelay(pdMS_TO_TICKS(secs * 1000));
-    printf("@STAT %s sent %lu nomem %lu err %lu in %ds\n", name, (unsigned long)(s_sent - s0),
-           (unsigned long)(s_nomem - n0), (unsigned long)(s_err - e0), secs);
+    s_gap_us = PHASES[i].gap_us;
+    printf("@PHASE %s\n", PHASES[i].name);
+    int t = 0;
+    while (t < secs * 10 && s_hold == hold) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        t++;
+    }
+    printf("@STAT %s sent %lu nomem %lu err %lu in %ds\n", PHASES[i].name,
+           (unsigned long)(s_sent - s0), (unsigned long)(s_nomem - n0), (unsigned long)(s_err - e0),
+           t / 10);
 }
 
 void app_main(void) {
@@ -105,6 +160,7 @@ void app_main(void) {
     esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_1M_L); // low rate = more airtime
     build_frame();
     xTaskCreatePinnedToCore(flood_task, "flood", 4096, NULL, 10, NULL, 1);
+    xTaskCreate(cmd_task, "cmd", 3072, NULL, 5, NULL);
     for (int cycle = 0;; cycle++) {
         uint8_t ch = find_channel();
         if (ch == 0) {
@@ -114,13 +170,12 @@ void app_main(void) {
         s_channel = ch;
         esp_wifi_set_channel(ch, WIFI_SECOND_CHAN_NONE);
         printf("@CYCLE %d channel %d\n", cycle, ch);
-        phase("off", -1, 6);
-        // Gaps are whole 10 ms ticks and longer than one frame (~9.8 ms of air).
-        phase("low", 100000, 15); // ~9 frames/s, ~9% airtime
-        phase("off", -1, 6);
-        phase("med", 30000, 15); // ~25 frames/s, ~25% airtime
-        phase("off", -1, 6);
-        phase("high", 0, 15); // continuous
-        phase("off", -1, 6);
+        // Held: one phase, with a @STAT line every 10 s, until c is sent.
+        while (s_hold) {
+            phase(find_phase(s_hold), 10);
+        }
+        for (int i = 0; i < sizeof(CYCLE) / sizeof(CYCLE[0]) && !s_hold; i++) {
+            phase(CYCLE[i].phase, CYCLE[i].secs);
+        }
     }
 }

@@ -35,9 +35,11 @@ def open_port(name):
     return port
 
 
-def read_gen(name):
+def read_gen(name, hold):
     global phase
     port = serial.Serial(name, 115200, timeout=0.2)
+    if hold:
+        port.write(hold.encode())  # o / l / m / h: load_gen stays in that phase
     while True:
         line = port.readline().decode("utf8", "replace").strip()
         m = re.match(r"@PHASE (\w+)", line)
@@ -83,9 +85,10 @@ def main():
     ap.add_argument("--seconds", type=float, default=78, help="one load_gen cycle is 69 s")
     ap.add_argument("--lead", type=float, default=1.5, help="schedule plays this many s ahead")
     ap.add_argument("--timeout", type=float, default=1.5, help="HTTP timeout in s")
+    ap.add_argument("--hold", choices="olmhc", help="keep load_gen in one phase (c = cycle again)")
     args = ap.parse_args()
 
-    threading.Thread(target=read_gen, args=(args.gen,), daemon=True).start()
+    threading.Thread(target=read_gen, args=(args.gen, args.hold), daemon=True).start()
     threading.Thread(target=read_rx, args=(args.rx,), daemon=True).start()
     time.sleep(1)
 

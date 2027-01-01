@@ -64,8 +64,12 @@ off 6 s, high 15 s, off 6 s (one cycle = 69 s). Sends 1200-byte frames at 1 Mbps
 of air each): low waits 100 ms and med 30 ms between frames, high sends back to back. It does
 not join the router.
 
+Send `o`, `l`, `m` or `h` on its serial port to stay in that phase (a `@STAT` line every 10 s),
+and `c` to cycle again. Use this for long tests under one load, such as 1000 requests or an upload.
+
 Serial markers: `@CYCLE <n> channel <ch>`, `@PHASE <name>`,
-`@STAT <name> sent <n> nomem <n> err <n> in <s>s`, `@NOAP using channel 6` (router not found).
+`@STAT <name> sent <n> nomem <n> err <n> in <s>s`, `@NOAP using channel 6` (router not found),
+`@HOLD <name>` / `@HOLD cycle`.
 
 ```
 cd toy/test/load_gen
@@ -104,7 +108,8 @@ python interference.py --gen COM4 --rx COM3 --ip 192.168.50.58
 python interference.py --gen COM4 --rx COM3 --ip 192.168.50.58 --lead 4
 ```
 
-`--lead` is how far ahead plays are scheduled (default 1.5 s).
+`--lead` is how far ahead plays are scheduled (default 1.5 s). `--hold h` keeps load_gen in one
+phase (`o` / `l` / `m` / `h`) for the whole run; `--hold c` sends it back to cycling.
 
 ```
 # load_gen on COM4, sniffer on COM3; no router needed
