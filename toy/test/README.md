@@ -24,7 +24,7 @@ Python scripts need `pyserial` (`pip install pyserial`).
 ## scheduler_sim
 
 Runs `scheduler.c` against fake `esp_timer` / TSF clocks in `stubs/`: delays from 20 ms to
-15 min at -40/0/+40 ppm drift, range errors, replace, resend, cancel, Wi-Fi loss, `user_ctx`
+300 s (the longest a show needs) at -40/0/+40 ppm drift, range errors, replace, resend, cancel, Wi-Fi loss, `user_ctx`
 (seek's `from_ms`) in pending and last fire, and a router restart (assumed never to happen: the
 play follows the new TSF). Prints `PASS`/`FAIL` per case and `N failed` at the end.
 
@@ -115,7 +115,7 @@ python airtime.py --gen COM4 --sniff COM3
 
 | Test | Result |
 | --- | --- |
-| scheduler_sim | all cases pass; fires within 30 µs of target at ±40 ppm, up to 15 min ahead |
+| scheduler_sim | all cases pass; fires within 30 µs of target at ±40 ppm, up to 300 s ahead |
 | sync.py, 22 plays | boards within 22 µs median, 51 µs max |
 | interference.py, load off | 98% OK, 35 ms median, 7/7 plays fired |
 | interference.py, load on | 80-100% OK, 0.6-1.5 s median, 14/19 plays fired (lead 1.5 s) |
