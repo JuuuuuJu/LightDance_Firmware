@@ -227,3 +227,155 @@ curl -X POST http://192.168.1.101/api/stop
 ```json
 {"ok": true}
 ```
+
+### `POST /api/test`
+
+Request an LED test pattern. `mode` must be `solid` or `rainbow`; only `solid` currently produces a defined color.
+
+#### Solid-color test
+
+**Request body**
+
+```json
+{
+  "mode": "solid",
+  "color": {
+    "r": 255,
+    "g": 0,
+    "b": 0
+  }
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `mode` | string | Yes | Must be `"solid"` for this operation |
+| `color` | object | Yes | RGB color object |
+| `color.r` | JSON number | Yes | Red component, `0`–`255` |
+| `color.g` | JSON number | Yes | Green component, `0`–`255` |
+| `color.b` | JSON number | Yes | Blue component, `0`–`255` |
+
+Values outside `0`–`255` are rejected with `BAD_VALUE`. Fractional values are truncated.
+
+When the command is processed, the same color is applied to all eight LED strips (100 LEDs each).
+
+**Example**
+
+```bash
+curl -X POST http://192.168.1.101/api/test \
+  -H "Content-Type: application/json" \
+  -d '{"mode":"solid","color":{"r":255,"g":0,"b":0}}'
+```
+
+#### Rainbow test
+
+**Status:** Not implemented. The app has no rainbow test yet, so the request is checked and answered with `501`.
+
+**Request body**
+
+```json
+{
+  "mode": "rainbow"
+}
+```
+
+**Responses**
+
+- `501 Not Implemented` — `NOT_IMPLEMENTED`
+- `400 Bad Request` — `BAD_JSON`, `MISSING_FIELD` (`mode` is not a string), or `BAD_VALUE` (unknown `mode`, or `r`/`g`/`b` missing or outside `0`–`255`)
+
+### `POST /api/reset`
+
+Reserved for device/application reset.
+
+**Request**
+
+```bash
+curl -X POST http://192.168.1.101/api/reset
+```
+
+**Response — `501 Not Implemented`**
+
+```json
+{"ok": false, "error": "NOT_IMPLEMENTED", "msg": "not supported by this firmware yet"}
+```
+
+**Status:** Not implemented. Waiting for an application reset function.
+
+### `POST /api/upload`
+
+Ask the device to download a pattern file (`pattern.dat`, PT_Format v2.0.0) from a URL. The download runs in the background; follow it with `job` in `GET /api/status`.
+
+**Request body**
+
+```json
+{
+  "url": "http://192.168.1.10:8000/pattern.dat"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `url` | string | Yes | `http://` or `https://` URL of the file. HTTPS servers must have a certificate from a public CA (ESP certificate bundle). |
+
+**Example**
+
+```bash
+curl -X POST http://192.168.1.101/api/upload \
+  -H "Content-Type: application/json" \
+  -d '{"url":"http://192.168.1.10:8000/pattern.dat"}'
+```
+
+**Responses**
+
+- `200 OK` — `{"ok":true}`: the download started; it has not finished
+- `400 Bad Request` — `BAD_JSON`, or `MISSING_FIELD` if `url` is not a non-empty string
+- `409 Conflict` — `BAD_STATE` if a play is scheduled or another upload is running
+- `500 Internal Server Error` — `NO_MEMORY` if the download task could not start
+
+**Checks while downloading**
+
+The file is checked as it arrives, following PT_Format v2.0.0: magic `LDPT`, major version 2, reserved bytes, OF flags, at most 300 LEDs per strip, `frame_size = 9 + 3P`, header and frame CRC-32, timestamps starting at 0 and increasing, the last frame with fade 0, and the exact file size `80 + N × S`. If any check fails, `job.state` becomes `failed` with one of:
+
+| `job.error.error` | Meaning |
+| --- | --- |
+| `HTTP_FAIL` | Could not connect, the server did not answer `200`, or the connection dropped |
+| `BAD_FORMAT` | The file breaks the format; `msg` says which rule |
+| `SIZE_MISMATCH` | The file is shorter or longer than the header says, or `Content-Length` disagrees with it |
+| `TOO_LARGE` | The file does not fit in the `storage` partition |
+| `STORAGE_FAIL` | Writing the file failed |
+| `NO_MEMORY` | A frame does not fit in memory |
+
+**Status:** The download and checks are implemented. The file is **not stored yet**: the storage component has no write API, so the data is thrown away after it passes the checks. Playback does not use uploaded files yet.
+
+### `POST /api/update`
+
+Request an OTA firmware update.
+
+**Status:** Not implemented. The app has no OTA yet, so the URL is checked and the request is answered with `501`.
+
+**Request body**
+
+```json
+{
+  "url": "https://ota.example.com/LightDance-ESP32.bin"
+}
+```
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `url` | string | Yes | URL of an ESP32 application firmware image |
+
+**Responses**
+
+- `501 Not Implemented` — `NOT_IMPLEMENTED` if `url` is a non-empty JSON string
+- `400 Bad Request` — `BAD_JSON`, or `MISSING_FIELD` if `url` is missing, not a string, or empty
+
+## Current implementation notes
+
+- JSON requests are buffered in a `char buf[256]`. A JSON request body must be **1–255 bytes**; empty or larger bodies are rejected with `400 Bad Request` for the endpoints that call `recv_json()`.
+- No authentication or authorization is implemented in the shown HTTP handlers; restrict device network access as appropriate.
+- The shown handlers do not explicitly validate the request `Content-Type` header.
+- `POST /api/pause`, `/api/reset`, `/api/update` and the rainbow test return `501 Not Implemented` until the components they need are ready.
+- The HTTP server disables Nagle's algorithm (`TCP_NODELAY`), so small replies are sent immediately (median round trip about 36 ms in testing).
+- Wi-Fi reconnects automatically and never gives up, retrying every 500 ms.
