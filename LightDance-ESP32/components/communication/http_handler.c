@@ -11,11 +11,13 @@
 #include "app.h"
 #include "http_server.h"
 #include "scheduler.h"
+#include "upload.h"
 
 #include "cJSON.h"
 
 static const char* TAG = "http_handler";
 
+#define HTTP_409 "409 Conflict"
 #define HTTP_501 "501 Not Implemented"
 #define HTTP_503 "503 Service Unavailable"
 
@@ -190,6 +192,57 @@ static esp_err_t post_api_reset(httpd_req_t* req) {
     return send_not_implemented(req);
 }
 
+static esp_err_t post_api_upload(httpd_req_t* req) {
+    cJSON* json = recv_json(req);
+    if (!json)
+        return send_bad_json(req);
+
+    const cJSON* url = cJSON_GetObjectItemCaseSensitive(json, "url");
+    int64_t pending_tsf, remaining_us;
+    void* pending_ctx;
+    esp_err_t ret;
+
+    if (!cJSON_IsString(url) || url->valuestring[0] == '\0') {
+        ret = send_error(req, HTTPD_400, "MISSING_FIELD", "url must be a non-empty string");
+    } else if (delayed_execute_get_pending(&pending_tsf, &remaining_us, &pending_ctx)) {
+        // Replacing the pattern under a scheduled play would play a half-written file.
+        ret = send_error(req, HTTP_409, "BAD_STATE", "a play is scheduled");
+    } else {
+        esp_err_t err = upload_start(url->valuestring);
+        ESP_LOGI(TAG, "upload %s: %s", url->valuestring, esp_err_to_name(err));
+
+        if (err == ESP_OK)
+            ret = send_ok(req);
+        else if (err == ESP_ERR_INVALID_STATE)
+            ret = send_error(req, HTTP_409, "BAD_STATE", "an upload is already running");
+        else
+            ret = send_error(req, HTTPD_500, "NO_MEMORY", "cannot start the download");
+    }
+
+    cJSON_Delete(json);
+    return ret;
+}
+
+static esp_err_t post_api_update(httpd_req_t* req) {
+    cJSON* json = recv_json(req);
+    if (!json)
+        return send_bad_json(req);
+
+    const cJSON* url = cJSON_GetObjectItemCaseSensitive(json, "url");
+    esp_err_t ret;
+
+    if (cJSON_IsString(url) && url->valuestring[0] != '\0') {
+        ESP_LOGI(TAG, "update: %s", url->valuestring);
+        // TODO: app_send_update(url) once the app has OTA.
+        ret = send_not_implemented(req);
+    } else {
+        ret = send_error(req, HTTPD_400, "MISSING_FIELD", "url must be a non-empty string");
+    }
+
+    cJSON_Delete(json);
+    return ret;
+}
+
 static esp_err_t get_api_time(httpd_req_t* req) {
     int64_t tsf = esp_wifi_get_tsf_time(WIFI_IF_STA);
 
@@ -204,6 +257,85 @@ static esp_err_t get_api_time(httpd_req_t* req) {
     return httpd_resp_sendstr(req, response);
 }
 
+static const char* reset_reason_name(esp_reset_reason_t reason) {
+    switch (reason) {
+        case ESP_RST_POWERON:
+            return "POWERON";
+        case ESP_RST_EXT:
+            return "EXT";
+        case ESP_RST_SW:
+            return "SW";
+        case ESP_RST_PANIC:
+            return "PANIC";
+        case ESP_RST_INT_WDT:
+            return "INT_WDT";
+        case ESP_RST_TASK_WDT:
+            return "TASK_WDT";
+        case ESP_RST_WDT:
+            return "WDT";
+        case ESP_RST_DEEPSLEEP:
+            return "DEEPSLEEP";
+        case ESP_RST_BROWNOUT:
+            return "BROWNOUT";
+        default:
+            return "UNKNOWN";
+    }
+}
+
+static esp_err_t get_api_status(httpd_req_t* req) {
+    // TODO: battery_mV from app_get_status() once the app has it; null until then.
+
+    uint8_t mac[6] = {0};
+    int rssi = 0;
+    esp_wifi_get_mac(WIFI_IF_STA, mac);
+    esp_wifi_sta_get_rssi(&rssi);
+
+    // A list so more commands (e.g. pause) can be added later; only play exists for now.
+    char pending[128] = "[]";
+    int64_t pending_tsf, remaining_us;
+    void* pending_ctx;
+    if (delayed_execute_get_pending(&pending_tsf, &remaining_us, &pending_ctx))
+        snprintf(pending, sizeof(pending),
+                 "[{\"cmd\":\"play\",\"target_tsf\":%" PRId64 ",\"remaining_us\":%" PRId64
+                 ",\"from_ms\":%" PRIu32 "}]",
+                 pending_tsf, remaining_us, (uint32_t)(uintptr_t)pending_ctx);
+
+    char last_fire[128] = "null";
+    int64_t target_tsf, fired_tsf;
+    void* fired_ctx;
+    if (delayed_execute_get_last_fire(&target_tsf, &fired_tsf, &fired_ctx))
+        snprintf(last_fire, sizeof(last_fire),
+                 "{\"cmd\":\"play\",\"target_tsf\":%" PRId64 ",\"fired_tsf\":%" PRId64
+                 ",\"from_ms\":%" PRIu32 "}",
+                 target_tsf, fired_tsf, (uint32_t)(uintptr_t)fired_ctx);
+
+    // The latest upload, so the PC can follow its progress and see how it ended.
+    char job[224] = "null";
+    upload_status_t upload;
+    upload_get_status(&upload);
+    if (upload.state != UPLOAD_IDLE) {
+        static const char* const state_names[] = {"idle", "running", "done", "failed"};
+        int progress = upload.total ? (int)(upload.received * 100 / upload.total) : 0;
+        char error[128] = "null";
+        if (upload.error)
+            snprintf(error, sizeof(error), "{\"error\":\"%s\",\"msg\":\"%s\"}", upload.error,
+                     upload.msg);
+        snprintf(job, sizeof(job),
+                 "{\"type\":\"upload\",\"state\":\"%s\",\"progress\":%d,\"error\":%s}",
+                 state_names[upload.state], progress, error);
+    }
+
+    char response[768];
+    snprintf(response, sizeof(response),
+             "{\"rssi\":%d,\"battery_mV\":null,\"mac\":\"" MACSTR "\","
+             "\"pending\":%s,\"last_fire\":%s,\"job\":%s,\"reset_reason\":\"%s\",\"fw\":\"%s\"}",
+             rssi, MAC2STR(mac), pending, last_fire, job, reset_reason_name(esp_reset_reason()),
+             esp_app_get_description()->version);
+
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, response);
+}
+
 esp_err_t http_register_api() {
     ESP_RETURN_ON_ERROR(scheduler_init(), TAG, "Failed to initialize scheduler");
 
@@ -212,8 +344,11 @@ esp_err_t http_register_api() {
     http_server_register_post("/api/stop", post_api_stop, NULL);
     http_server_register_post("/api/test", post_api_test, NULL);
     http_server_register_post("/api/reset", post_api_reset, NULL);
+    http_server_register_post("/api/upload", post_api_upload, NULL);
+    http_server_register_post("/api/update", post_api_update, NULL);
 
     http_server_register_get("/api/time", get_api_time, NULL);
+    http_server_register_get("/api/status", get_api_status, NULL);
 
     return ESP_OK;
 }
