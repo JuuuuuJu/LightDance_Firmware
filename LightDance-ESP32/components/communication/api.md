@@ -51,7 +51,7 @@ Every error, on every endpoint, returns a non-200 status with:
 | `400` | `MISSING_FIELD` | A required field is missing or has the wrong type |
 | `400` | `BAD_VALUE` | A field is out of range or not an allowed value |
 | `400` | `TSF_PAST` | `play_at` is in the past or less than 20 ms away |
-| `409` | `BAD_STATE` | Not possible right now, e.g. an upload while a play is scheduled or another upload is running |
+| `409` | `BAD_STATE` | Not possible right now, e.g. a play or another upload while an upload is running |
 | `500` | `SCHEDULE_FAIL` | The scheduler failed for another reason |
 | `500` | `NO_MEMORY` | The device could not start the work |
 | `501` | `NOT_IMPLEMENTED` | The endpoint or option exists but this firmware does not support it yet |
@@ -173,6 +173,7 @@ curl -X POST http://192.168.1.101/api/play \
 
 - `200 OK` — `{"ok":true}`: the play is scheduled
 - `400 Bad Request` — `BAD_JSON`, `MISSING_FIELD` (`play_at` is not a number), `BAD_VALUE` (`play_at` negative or above 2^53, or `from_ms` / `prep_ms` not a number from 0 to 2^32-1), or `TSF_PAST`
+- `409 Conflict` — `BAD_STATE` if an upload is running
 - `501 Not Implemented` — `NOT_IMPLEMENTED` if `from_ms` is not 0
 - `500 Internal Server Error` — `SCHEDULE_FAIL`
 - `503 Service Unavailable` — `TSF_NOT_READY`
@@ -330,7 +331,9 @@ curl -X POST http://192.168.1.101/api/reset
 
 ### `POST /api/upload`
 
-Ask the device to download a pattern file (`pattern.dat`, PT_Format v2.0.0) from a URL. The download runs in the background; follow it with `job` in `GET /api/status`.
+Ask the device to download a pattern file (`pattern.dat`, PT_Format v2.0.0) from a URL on the local network. The download runs in the background; follow it with `job` in `GET /api/status`.
+
+Starting an upload first cancels everything pending, like `POST /api/cancel`: the scheduled play and its delay light. A show is not running during an upload, and this keeps a play from starting on a half-written file. Until the upload ends, `POST /api/play` returns `409 BAD_STATE`.
 
 **Request body**
 
@@ -342,7 +345,7 @@ Ask the device to download a pattern file (`pattern.dat`, PT_Format v2.0.0) from
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `url` | string | Yes | `http://` or `https://` URL of the file. HTTPS servers must have a certificate from a public CA (ESP certificate bundle). |
+| `url` | string | Yes | `http://` URL of the file, usually a PC on the same network (for example `python -m http.server`). `https://` is not accepted. |
 
 **Example**
 
@@ -355,8 +358,8 @@ curl -X POST http://192.168.1.101/api/upload \
 **Responses**
 
 - `200 OK` — `{"ok":true}`: the download started; it has not finished
-- `400 Bad Request` — `BAD_JSON`, or `MISSING_FIELD` if `url` is not a non-empty string
-- `409 Conflict` — `BAD_STATE` if a play is scheduled or another upload is running
+- `400 Bad Request` — `BAD_JSON`, `MISSING_FIELD` if `url` is not a non-empty string, or `BAD_VALUE` if it does not start with `http://`
+- `409 Conflict` — `BAD_STATE` if another upload is running
 - `500 Internal Server Error` — `NO_MEMORY` if the download task could not start
 
 **Checks while downloading**
@@ -378,7 +381,7 @@ The file is checked as it arrives, following PT_Format v2.0.0: magic `LDPT`, maj
 
 Request an OTA firmware update.
 
-**Status:** Not implemented. The app has no OTA yet, so the URL is checked and the request is answered with `501`.
+**Status:** Not implemented. The firmware will pass the URL to the application's `app_http_ota()`, which downloads and flashes the image; like an upload, it will first cancel everything pending. Until the application has `app_http_ota()`, the URL is checked and the request is answered with `501`.
 
 **Request body**
 

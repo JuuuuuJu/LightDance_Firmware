@@ -3,7 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_partition.h"
@@ -161,7 +160,6 @@ static void upload_task(void* arg) {
     esp_http_client_config_t config = {
         .url = url,
         .timeout_ms = 10000,
-        .crt_bundle_attach = esp_crt_bundle_attach,
     };
     esp_http_client_handle_t client = esp_http_client_init(&config);
 

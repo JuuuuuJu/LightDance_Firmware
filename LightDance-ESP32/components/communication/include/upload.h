@@ -23,7 +23,7 @@ typedef struct {
     const char* msg;   // for people; NULL unless UPLOAD_FAILED
 } upload_status_t;
 
-// Downloads pattern.dat from url (http or https) in a background task, checking it against
+// Downloads pattern.dat from an http:// url in a background task, checking it against
 // PT_Format_v2.0.0 as it arrives. Only one download runs at a time.
 //
 // ESP_ERR_INVALID_STATE: a download is already running

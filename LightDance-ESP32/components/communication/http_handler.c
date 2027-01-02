@@ -1,5 +1,7 @@
 #include "http_handler.h"
 
+#include <strings.h>
+
 #include "esp_app_desc.h"
 #include "esp_check.h"
 #include "esp_http_server.h"
@@ -176,6 +178,12 @@ static esp_err_t post_api_play(httpd_req_t* req) {
     if (from_ms != 0)
         return send_error(req, HTTP_501, "NOT_IMPLEMENTED", "the app cannot start mid-pattern yet");
 
+    // A play during an upload could start on a half-written pattern.
+    upload_status_t upload;
+    upload_get_status(&upload);
+    if (upload.state == UPLOAD_RUNNING)
+        return send_error(req, HTTP_409, "BAD_STATE", "an upload is running");
+
     int64_t play_at_tsf = (int64_t)value;
     esp_err_t err =
         delayed_execute_at(delayed_app_send_play, (void*)(uintptr_t)from_ms, play_at_tsf);
@@ -300,16 +308,20 @@ static esp_err_t post_api_upload(httpd_req_t* req) {
         return send_bad_json(req);
 
     const cJSON* url = cJSON_GetObjectItemCaseSensitive(json, "url");
-    int64_t pending_tsf, remaining_us;
-    void* pending_ctx;
     esp_err_t ret;
 
     if (!cJSON_IsString(url) || url->valuestring[0] == '\0') {
         ret = send_error(req, HTTPD_400, "MISSING_FIELD", "url must be a non-empty string");
-    } else if (delayed_execute_get_pending(&pending_tsf, &remaining_us, &pending_ctx)) {
-        // Replacing the pattern under a scheduled play would play a half-written file.
-        ret = send_error(req, HTTP_409, "BAD_STATE", "a play is scheduled");
+    } else if (strncasecmp(url->valuestring, "http://", 7) != 0) {
+        // Only the local network: no TLS, so the download is as fast as it can be.
+        ret = send_error(req, HTTPD_400, "BAD_VALUE", "url must start with http://");
     } else {
+        // An upload means the show is not running: drop everything pending so the pattern is not
+        // replaced under a scheduled play, and the download gets the whole link.
+        delayed_execute_cancel();
+        s_prep_target_tsf = -1;
+        prep_light_off();
+
         esp_err_t err = upload_start(url->valuestring);
         ESP_LOGI(TAG, "upload %s: %s", url->valuestring, esp_err_to_name(err));
 
@@ -335,7 +347,8 @@ static esp_err_t post_api_update(httpd_req_t* req) {
 
     if (cJSON_IsString(url) && url->valuestring[0] != '\0') {
         ESP_LOGI(TAG, "update: %s", url->valuestring);
-        // TODO: app_send_update(url) once the app has OTA.
+        // TODO: app_http_ota(url) once the app has it; the app downloads and flashes the firmware.
+        // Before calling it, cancel everything pending like post_api_upload does.
         ret = send_not_implemented(req);
     } else {
         ret = send_error(req, HTTPD_400, "MISSING_FIELD", "url must be a non-empty string");
